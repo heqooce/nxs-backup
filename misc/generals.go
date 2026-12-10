@@ -53,7 +53,7 @@ func AllowedBackupTypesList() []string {
 		string(PostgresqlBasebackup),
 		string(MongoDB),
 		string(Redis),
-		string (ClickHouse),
+		string(ClickHouse),
 		string(External),
 	}
 }
@@ -113,9 +113,24 @@ func GetDecadeDaySubdir() (decadeDay string) {
 	return
 }
 
+const BackupTimeLayout = "2006-01-02_15-04"
+
+var BackupTimeZone *time.Location
+
+func BackupTime(created time.Time) time.Time {
+	if BackupTimeZone != nil {
+		return created.In(BackupTimeZone)
+	}
+	return created.In(time.Local)
+}
+
 func GetFileFullPath(dirPath, baseName, baseExtension, prefix string, gZip bool) (fullPath string) {
 
-	fileName := fmt.Sprintf("%s_%s.%s", baseName, GetDateTimeNow(""), baseExtension)
+	return GetFileFullPathAt(dirPath, baseName, baseExtension, prefix, gZip, time.Now())
+}
+
+func GetFileFullPathAt(dirPath, baseName, baseExtension, prefix string, gZip bool, created time.Time) (fullPath string) {
+	fileName := fmt.Sprintf("%s_%s.%s", baseName, BackupTime(created).Format(BackupTimeLayout), baseExtension)
 
 	if prefix != "" {
 		fileName = fmt.Sprintf("%s-%s", prefix, fileName)

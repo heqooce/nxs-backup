@@ -12,6 +12,9 @@ import (
 )
 
 type Opts struct {
+	Project        string
+	Server         string
+	Expectations   []metrics.JobExpectation
 	Bind           string
 	MetricFilePath string
 	Log            *logrus.Logger
@@ -32,6 +35,9 @@ func Init(o Opts) (*httpServer, error) {
 		metrics.ExporterOpts{
 			Log:            o.Log,
 			MetricFilePath: o.MetricFilePath,
+			Project:        o.Project,
+			Server:         o.Server,
+			Expectations:   o.Expectations,
 		},
 	)
 

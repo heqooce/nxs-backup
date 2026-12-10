@@ -2,10 +2,13 @@ package metrics
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/nightlyone/lockfile"
 	"github.com/vmihailenco/msgpack"
 
 	"github.com/nixys/nxs-backup/misc"
@@ -29,7 +32,8 @@ type Data struct {
 	NewVersionAvailable float64
 	Enabled             bool
 
-	Job map[string]JobData
+	Job  map[string]JobData
+	Runs map[string]JobRun
 
 	metricsFile string
 }
@@ -82,26 +86,57 @@ func (md *Data) SaveFile() error {
 		return nil
 	}
 
+	lockPath, err := filepath.Abs(md.metricsFile + ".lock")
+	if err != nil {
+		return err
+	}
+	lock, err := lockfile.New(lockPath)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < AccessRetry; i++ {
+		if err = lock.TryLock(); err == nil {
+			break
+		}
+		if i+1 < AccessRetry {
+			time.Sleep(time.Second)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("lock metrics file: %w", err)
+	}
+	defer lock.Unlock()
+
 	od, err := readFile(md.metricsFile)
 	if err != nil {
 		return err
 	}
 
-	// reuse old metrics for not run jobs
+	// Preserve per-target samples when only a subset of configured jobs ran.
 	for jobName, job := range od.Job {
-		if _, ok := md.Job[jobName]; !ok {
+		current, ok := md.Job[jobName]
+		if !ok {
 			md.Job[jobName] = job
+			continue
+		}
+		for target, previous := range job.TargetMetrics {
+			if active, exists := current.TargetMetrics[target]; exists && len(active.Values) == 0 {
+				current.TargetMetrics[target] = previous
+			}
 		}
 	}
+	md.mergeRuns(od.Runs)
 
-	f, err := os.OpenFile(md.metricsFile, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	f, err := os.CreateTemp(filepath.Dir(md.metricsFile), ".nxs-metrics-")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-
-	enc := msgpack.NewEncoder(f)
-	return enc.Encode(md)
+	defer os.Remove(f.Name())
+	err = msgpack.NewEncoder(f).Encode(md)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), md.metricsFile)
 }
 
 func readFile(path string) (*Data, error) {
@@ -113,7 +148,10 @@ func readFile(path string) (*Data, error) {
 
 	retry := AccessRetry
 	for retry > 0 {
-		f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0600)
+		f, err = os.Open(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return &d, nil
+		}
 		if err != nil {
 			time.Sleep(1 * time.Second)
 			retry--

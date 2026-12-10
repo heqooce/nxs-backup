@@ -2,12 +2,15 @@ package targz
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path"
 	"regexp"
 	"runtime"
+	"strings"
 
 	"github.com/klauspost/pgzip"
 
@@ -39,31 +42,46 @@ func (e Error) Error() string {
 	return e.Err.Error()
 }
 
-func GetGZipFileWriter(filePath string, gZip bool, rateLim int64) (io.WriteCloser, error) {
-	var gzw *pgzip.Writer
+type gzipFileWriter struct {
+	*pgzip.Writer
+	file io.Closer
+}
 
-	lwc, err := files.GetLimitedFileWriter(filePath, rateLim)
+func (w gzipFileWriter) Close() error {
+	return errors.Join(w.Writer.Close(), w.file.Close())
+}
+
+func GetGZipFileWriter(filePath string, gZip bool, rateLim int64) (io.WriteCloser, error) {
+	file, err := files.GetLimitedFileWriter(filePath, rateLim)
 	if err != nil {
 		return nil, err
 	}
-
-	if gZip {
-		if gzw, err = pgzip.NewWriterLevel(lwc, pgzip.BestCompression); err != nil {
-			return nil, err
-		}
-		err = gzw.SetConcurrency(defaultBlockSize, runtime.GOMAXPROCS(misc.CPULimit))
-		lwc = gzw
+	if !gZip {
+		return file, nil
 	}
-
-	return lwc, err
+	compressed, err := pgzip.NewWriterLevel(file, pgzip.BestCompression)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if err := compressed.SetConcurrency(defaultBlockSize, runtime.GOMAXPROCS(misc.CPULimit)); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return gzipFileWriter{Writer: compressed, file: file}, nil
 }
 
-func GZip(src, dst string, rateLim int64) error {
+func finishArchive(previous, closeErr error) error {
+	if closeErr == nil {
+		return previous
+	}
+	return errors.Join(previous, fmt.Errorf("finalize archive: %w", closeErr))
+}
+
+func GZip(src, dst string, rateLim int64) (result error) {
 	fileWriter, err := GetGZipFileWriter(dst, true, rateLim)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = fileWriter.Close() }()
+	defer func() { result = finishArchive(result, fileWriter.Close()) }()
 
 	file, err := os.Open(src)
 	if err != nil {
@@ -75,12 +93,12 @@ func GZip(src, dst string, rateLim int64) error {
 	return err
 }
 
-func Tar(o TarOpts) error {
+func Tar(o TarOpts) (result error) {
 	tarWriter, err := GetGZipFileWriter(o.Dst, o.Gzip, o.RateLim)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tarWriter.Close() }()
+	defer func() { result = finishArchive(result, tarWriter.Close()) }()
 
 	var stderr bytes.Buffer
 	var args []string
@@ -94,7 +112,6 @@ func Tar(o TarOpts) error {
 		args = append(args, "--exclude="+ex)
 
 	}
-	args = append(args, "--ignore-failed-read")
 	args = append(args, "--create")
 	args = append(args, "--file=-")
 	if o.SaveAbsPath {
@@ -109,7 +126,7 @@ func Tar(o TarOpts) error {
 	cmd.Stderr = &stderr
 
 	if err = cmd.Run(); err != nil {
-		if cmd.ProcessState.ExitCode() == 2 || checkIsRealError(stderr.String()) {
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || checkIsRealError(stderr.String()) {
 			return Error{
 				Err:    err,
 				Stderr: stderr.String(),
@@ -121,16 +138,12 @@ func Tar(o TarOpts) error {
 }
 
 func checkIsRealError(stderr string) bool {
-	realErr := false
-	reTar := regexp.MustCompile("^tar:.*\n")
-	reErr := regexp.MustCompile(regexToIgnoreErr)
-	strTupl := reTar.FindAllString(stderr, -1)
-	for _, s := range strTupl {
-		if match := reErr.MatchString(s); !match {
-			realErr = true
-			break
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	warning := regexp.MustCompile(regexToIgnoreErr)
+	for _, line := range lines {
+		if !warning.MatchString(line) {
+			return true
 		}
 	}
-
-	return realErr
+	return false
 }

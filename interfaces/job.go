@@ -1,6 +1,8 @@
 package interfaces
 
 import (
+	"time"
+
 	"github.com/nixys/nxs-backup/misc"
 	"github.com/nixys/nxs-backup/modules/logger"
 )
@@ -36,6 +38,8 @@ func (j Jobs) Close() error {
 }
 
 type DumpObject struct {
-	TmpFile   string
-	Delivered bool
+	encryptionDir string
+	CreatedAt     time.Time
+	TmpFile       string
+	Delivered     bool
 }

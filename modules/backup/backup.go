@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"github.com/hashicorp/go-multierror"
 
@@ -13,20 +14,28 @@ import (
 	"github.com/nixys/nxs-backup/modules/logger"
 )
 
-func Perform(logCh chan logger.LogRecord, job interfaces.Job) error {
+type RunResult struct {
+	Attempted bool
+	Delivered bool
+	Snapshot  time.Time
+}
+
+func Perform(logCh chan logger.LogRecord, job interfaces.Job) (RunResult, error) {
+	var result RunResult
 	var errs *multierror.Error
 	var tmpDirPath string
 
 	if !job.NeedToMakeBackup() {
 		logCh <- logger.Log(job.GetName(), "").Infof("According to the backup plan today new backups are not created for job %s", job.GetName())
-		return nil
+		return result, nil
 	}
 
 	if job.GetStoragesCount() == 0 {
 		logCh <- logger.Log(job.GetName(), "").Warn("There are no configured storages for job.")
-		return nil
+		return result, nil
 	}
 
+	result.Attempted = true
 	if !job.IsBackupSafety() {
 		if err := job.DeleteOldBackups(logCh, ""); err != nil {
 			errs = multierror.Append(errs, err)
@@ -41,12 +50,32 @@ func Perform(logCh chan logger.LogRecord, job interfaces.Job) error {
 		if err != nil {
 			logCh <- logger.Log(job.GetName(), "").Errorf("Job `%s` failed. Unable to create tmp dir with next error: %s", job.GetName(), err)
 			errs = multierror.Append(errs, err)
-			return errs.ErrorOrNil()
+			return result, errs.ErrorOrNil()
 		}
 	}
 
 	if err := job.DoBackup(logCh, tmpDirPath); err != nil {
 		errs = multierror.Append(errs, err)
+	} else {
+		objects := job.GetDumpObjects()
+		result.Delivered = len(objects) > 0
+		for _, target := range job.GetTargetOfsList() {
+			if _, exists := objects[target]; !exists {
+				result.Delivered = false
+			}
+		}
+		allSnapshotsKnown := true
+		for _, object := range objects {
+			result.Delivered = result.Delivered && object.Delivered
+			if object.CreatedAt.IsZero() {
+				allSnapshotsKnown = false
+			} else if result.Snapshot.IsZero() || object.CreatedAt.Before(result.Snapshot) {
+				result.Snapshot = object.CreatedAt
+			}
+		}
+		if !result.Delivered || !allSnapshotsKnown {
+			result.Snapshot = time.Time{}
+		}
 	}
 
 	_ = job.CleanupTmpData()
@@ -65,7 +94,7 @@ func Perform(logCh chan logger.LogRecord, job interfaces.Job) error {
 	// cleanup tmp dir
 	_ = os.Remove(tmpDirPath)
 
-	if job.IsBackupSafety() {
+	if job.IsBackupSafety() && errs.ErrorOrNil() == nil {
 		if err := job.DeleteOldBackups(logCh, ""); err != nil {
 			errs = multierror.Append(errs, err)
 		}
@@ -73,5 +102,5 @@ func Perform(logCh chan logger.LogRecord, job interfaces.Job) error {
 
 	logCh <- logger.Log(job.GetName(), "").Info("Finished")
 
-	return errs.ErrorOrNil()
+	return result, errs.ErrorOrNil()
 }

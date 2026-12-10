@@ -191,7 +191,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			metrics.BackupTimestamp: float64(startTime.Unix()),
 		})
 
-		tmpBackupFile := misc.GetFileFullPath(tmpDir, ofsPart, "rdb", "", tgt.gzip)
+		tmpBackupFile := misc.GetFileFullPathAt(tmpDir, ofsPart, "rdb", "", tgt.gzip, startTime)
 		err := os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm)
 		if err != nil {
 			logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
@@ -199,7 +199,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			continue
 		}
 
-		if err = j.createTmpBackup(logCh, tmpBackupFile, ofsPart, tgt); err != nil {
+		if err = j.createTmpBackup(logCh, tmpBackupFile, ofsPart, tgt, startTime); err != nil {
 			j.SetOfsMetrics(ofsPart, map[string]float64{
 				metrics.BackupTime: float64(time.Since(startTime).Nanoseconds() / 1e6),
 			})
@@ -231,7 +231,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 	return errs.ErrorOrNil()
 }
 
-func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile, tgtName string, tgt target) error {
+func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile, tgtName string, tgt target, created time.Time) error {
 
 	var stderr, stdout bytes.Buffer
 
@@ -272,7 +272,7 @@ func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile, tgtNam
 	logCh <- logger.Log(j.name, "").Infof("Dumping of source `%s` completed", tgtName)
 	logCh <- logger.Log(j.name, "").Debugf("Created temp backup %s", tmpBackupFile)
 
-	j.dumpedObjects[tgtName] = interfaces.DumpObject{TmpFile: tmpBackupFile}
+	j.dumpedObjects[tgtName] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: created}
 
 	return nil
 }

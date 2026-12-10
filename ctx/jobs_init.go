@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/go-multierror"
 
@@ -14,6 +15,7 @@ import (
 	// "github.com/nixys/nxs-backup/ds/clickhouse_connect"
 	"github.com/nixys/nxs-backup/interfaces"
 	"github.com/nixys/nxs-backup/misc"
+	"github.com/nixys/nxs-backup/modules/backend/gpg"
 	"github.com/nixys/nxs-backup/modules/backup/desc_files"
 	"github.com/nixys/nxs-backup/modules/backup/external"
 	"github.com/nixys/nxs-backup/modules/backup/inc_files"
@@ -95,17 +97,29 @@ func jobsInit(o jobsOpts) ([]interfaces.Job, error) {
 				continue
 			}
 
-			if opt.Retention.Days < 0 || opt.Retention.Weeks < 0 || opt.Retention.Months < 0 {
+			if opt.Retention.Days < 0 || opt.Retention.Weeks < 0 || opt.Retention.Months < 0 || opt.UploadGraceSeconds < 0 {
 				stErrs++
-				errs = multierror.Append(errs, fmt.Errorf("Failed to set storage `%s` for job `%s`: retention period can't be negative ", opt.StorageName, j.Name))
+				errs = multierror.Append(errs, fmt.Errorf("Failed to set storage `%s` for job `%s`: retention period and upload grace can't be negative ", opt.StorageName, j.Name))
 				continue
+			}
+
+			var auditSince time.Time
+			if opt.AuditMetadataSince != "" {
+				auditSince, err = time.Parse(time.RFC3339, opt.AuditMetadataSince)
+				if err != nil {
+					stErrs++
+					errs = multierror.Append(errs, fmt.Errorf("job %q, storage %q: audit_metadata_since must use RFC3339", j.Name, opt.StorageName))
+					continue
+				}
 			}
 
 			st := s.Clone()
 			stParams := storage.Params{
-				BackupPath:    opt.BackupPath,
-				RotateEnabled: opt.EnableRotate,
-				Retention:     storage.Retention(opt.Retention),
+				BackupPath:         opt.BackupPath,
+				AuditMetadataSince: auditSince,
+				UploadGrace:        time.Duration(opt.UploadGraceSeconds) * time.Second,
+				RotateEnabled:      opt.EnableRotate,
+				Retention:          storage.Retention(opt.Retention),
 			}
 			if opt.StorageName == "local" {
 				stParams.RateLimit = diskRate
@@ -121,9 +135,47 @@ func jobsInit(o jobsOpts) ([]interfaces.Job, error) {
 			jobStorages = append(jobStorages, st)
 		}
 
+		if stErrs != 0 {
+			continue
+		}
+		j.SafetyBackup = j.SafetyBackup || jobStorages.RequiresSnapshotTime()
+
 		// sorting storages for installing local as last
 		if len(jobStorages) > 1 {
 			sort.Sort(jobStorages)
+		}
+
+		if j.GPG != nil {
+			if j.Type == misc.IncFiles || j.SkipBackupRotate {
+				errs = multierror.Append(errs, fmt.Errorf("job %q: GPG requires a full backup managed by nxs-backup", j.Name))
+				continue
+			}
+			if len(jobStorages) == 0 || stErrs != 0 {
+				errs = multierror.Append(errs, fmt.Errorf("job %q: GPG requires valid storage destinations", j.Name))
+				continue
+			}
+			var encryption *gpg.Encryptor
+			var err error
+			symmetric := j.GPG.Passphrase != nil || j.GPG.PassphraseEnv != ""
+			publicKey := j.GPG.PublicKeyFile != "" || j.GPG.RecipientFingerprint != ""
+			switch {
+			case symmetric && publicKey:
+				err = fmt.Errorf("choose either a GPG passphrase or a public key and fingerprint")
+			case j.GPG.Passphrase != nil && j.GPG.PassphraseEnv != "":
+				err = fmt.Errorf("choose either gpg.passphrase or gpg.passphrase_env")
+			case j.GPG.Passphrase != nil:
+				encryption, err = gpg.NewSymmetricPassphrase(*j.GPG.Passphrase)
+			case j.GPG.PassphraseEnv != "":
+				encryption, err = gpg.NewSymmetric(j.GPG.PassphraseEnv)
+			default:
+				encryption, err = gpg.New(j.GPG.PublicKeyFile, j.GPG.RecipientFingerprint)
+			}
+			if err != nil {
+				errs = multierror.Append(errs, fmt.Errorf("job %q: %w", j.Name, err))
+				continue
+			}
+			jobStorages.EnableGPG(encryption)
+			j.SafetyBackup = true
 		}
 
 		switch j.Type {

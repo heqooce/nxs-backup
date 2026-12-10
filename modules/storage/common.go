@@ -23,9 +23,11 @@ const (
 var RetentionPeriodsList = []retentionPeriod{Monthly, Weekly, Daily}
 
 type Params struct {
-	RateLimit     int64
-	BackupPath    string
-	RotateEnabled bool
+	AuditMetadataSince time.Time
+	UploadGrace        time.Duration
+	RateLimit          int64
+	BackupPath         string
+	RotateEnabled      bool
 	Retention
 }
 

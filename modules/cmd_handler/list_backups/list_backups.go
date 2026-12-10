@@ -1,15 +1,17 @@
 package list_backups
 
 import (
+	"errors"
 	"fmt"
 	"github.com/fatih/color"
-	"github.com/hashicorp/go-multierror"
 
 	"github.com/nixys/nxs-backup/interfaces"
 	"github.com/nixys/nxs-backup/misc"
+	"github.com/nixys/nxs-backup/modules/logger"
 )
 
 type Opts struct {
+	Events   chan logger.LogRecord
 	JobName  string
 	InitErr  error
 	Done     chan error
@@ -20,6 +22,7 @@ type Opts struct {
 }
 
 type listBackups struct {
+	events   chan logger.LogRecord
 	jobName  string
 	initErr  error
 	done     chan error
@@ -42,6 +45,7 @@ var (
 
 func Init(o Opts) *listBackups {
 	return &listBackups{
+		events:   o.Events,
 		jobName:  o.JobName,
 		initErr:  o.InitErr,
 		done:     o.Done,
@@ -54,7 +58,7 @@ func Init(o Opts) *listBackups {
 
 func (lb *listBackups) Run() {
 	var err error
-	errs := new(multierror.Error)
+	var errs error
 
 	defer func() {
 		lb.done <- err
@@ -66,28 +70,28 @@ func (lb *listBackups) Run() {
 	}
 
 	if lb.jobName == "external" || lb.jobName == "all" {
-		err := printBackups("External", lb.extJobs)
-		errs = multierror.Append(err, errs)
+		err := lb.printBackups("External", lb.extJobs)
+		errs = errors.Join(errs, err)
 	}
 	if lb.jobName == "databases" || lb.jobName == "all" {
-		err := printBackups("Database", lb.dbJobs)
-		errs = multierror.Append(err, errs)
+		err := lb.printBackups("Database", lb.dbJobs)
+		errs = errors.Join(errs, err)
 	}
 	if lb.jobName == "files" || lb.jobName == "all" {
-		err := printBackups("File", lb.fileJobs)
-		errs = multierror.Append(err, errs)
+		err := lb.printBackups("File", lb.fileJobs)
+		errs = errors.Join(errs, err)
 	}
 	if job, ok := lb.jobs[lb.jobName]; ok {
-		err := printBackups("", interfaces.Jobs{job})
-		errs = multierror.Append(err, errs)
+		err := lb.printBackups("", interfaces.Jobs{job})
+		errs = errors.Join(errs, err)
 	}
-	if errs.Len() > 0 {
+	if errs != nil {
 		color.HiRed("[WARNING!] Execution finished with errors.")
 		err = misc.ErrExecution
 	}
 }
 
-func printBackups(bType string, jobs interfaces.Jobs) (err error) {
+func (lb *listBackups) printBackups(bType string, jobs interfaces.Jobs) (err error) {
 	var backupsTree []treeElement
 
 	if len(bType) > 0 && len(jobs) > 0 {
@@ -101,16 +105,14 @@ func printBackups(bType string, jobs interfaces.Jobs) (err error) {
 			jobTargetSts := make([]treeElement, 0, len(tOnSt))
 			for st, tFiles := range tOnSt {
 				jobTargetStFiles := make([]treeElement, 0, len(tFiles.List))
-				if tFiles.ListErr == nil {
-					for _, f := range tFiles.List {
-						jobTargetStFiles = append(jobTargetStFiles, treeElement{
-							name: f,
-						})
+				for _, f := range tFiles.List {
+					jobTargetStFiles = append(jobTargetStFiles, treeElement{name: f})
+				}
+				if tFiles.ListErr != nil {
+					jobTargetStFiles = append(jobTargetStFiles, treeElement{name: tFiles.ListErr.Error()})
+					if lb.events != nil {
+						lb.events <- logger.Log(job.GetName(), st).Errorf("Check backup storage: %v", tFiles.ListErr)
 					}
-				} else {
-					jobTargetStFiles = append(jobTargetStFiles, treeElement{
-						name: fmt.Sprintf("Failed to get files from storage. Err: `%v`", tFiles.ListErr),
-					})
 					err = misc.ErrExecution
 				}
 

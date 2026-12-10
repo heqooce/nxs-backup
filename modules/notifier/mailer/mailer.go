@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"gopkg.in/gomail.v2"
@@ -54,7 +56,6 @@ func (m *mailer) Send(log *logrus.Logger, n logger.LogRecord) {
 		sc  gomail.SendCloser
 		err error
 	)
-	defer func() { _ = sc.Close() }()
 
 	msg := gomail.NewMessage()
 	msg.SetHeader("From", m.opts.From)
@@ -66,7 +67,7 @@ func (m *mailer) Send(log *logrus.Logger, n logger.LogRecord) {
 	}
 	msg.SetHeader("Subject", subjStr)
 
-	msg.SetBody("text/html", m.getMailBody(n))
+	msg.SetBody("text/plain", m.getMailBody(n))
 
 	if m.opts.SmtpServer != "" {
 		d := gomail.NewDialer(m.opts.SmtpServer, m.opts.SmtpPort, m.opts.SmtpUser, m.opts.SmtpPassword)
@@ -79,6 +80,7 @@ func (m *mailer) Send(log *logrus.Logger, n logger.LogRecord) {
 		sc = localMail{}
 	}
 
+	defer func() { _ = sc.Close() }()
 	if err = gomail.Send(sc, msg); err != nil {
 		log.Errorf("Could not send email: %v", err)
 	}
@@ -109,6 +111,8 @@ func (m *mailer) getMailBody(n logger.LogRecord) (b string) {
 	if n.StorageName != "" {
 		b += fmt.Sprintf("Storage: %s\n", n.StorageName)
 	}
+	host, _ := os.Hostname()
+	b += fmt.Sprintf("Node: %s\nUTC: %s\n", host, time.Now().UTC().Format(time.RFC3339))
 	b += fmt.Sprintf("Message: %s\n", n.Message)
 
 	return

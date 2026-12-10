@@ -2,12 +2,17 @@ package metrics
 
 import (
 	"context"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 )
 
 type Exporter struct {
+	project        string
+	server         string
+	expectations   map[string]JobExpectation
+	startedAt      float64
 	metrics        map[string]*prometheus.Desc
 	ctx            context.Context
 	log            *logrus.Logger
@@ -15,6 +20,9 @@ type Exporter struct {
 }
 
 type ExporterOpts struct {
+	Project        string
+	Server         string
+	Expectations   []JobExpectation
 	Log            *logrus.Logger
 	MetricFilePath string
 }
@@ -59,7 +67,17 @@ func InitExporter(s ExporterOpts) *Exporter {
 		),
 	}
 
+	expectations := make(map[string]JobExpectation, len(s.Expectations))
+	for _, job := range s.Expectations {
+		if job.Name != "" {
+			expectations[job.Name] = job
+		}
+	}
 	return &Exporter{
+		project:        s.Project,
+		server:         s.Server,
+		expectations:   expectations,
+		startedAt:      unixSeconds(time.Now()),
 		metrics:        metrics,
 		log:            s.Log,
 		metricFilePath: s.MetricFilePath,
@@ -71,6 +89,10 @@ func (e *Exporter) ContextSet(c context.Context) {
 }
 
 func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
+	for _, desc := range runDescriptors {
+		ch <- desc
+	}
+	ch <- metricsReadSuccess
 	for _, m := range e.metrics {
 		ch <- m
 	}
@@ -82,9 +104,12 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 
 	data, err := readFile(e.metricFilePath)
 	if err != nil {
+		ch <- prometheus.MustNewConstMetric(metricsReadSuccess, prometheus.GaugeValue, 0, e.project, e.server)
 		e.log.Warnf("Failed to read metric file: %v", err)
 		return
 	}
+	ch <- prometheus.MustNewConstMetric(metricsReadSuccess, prometheus.GaugeValue, 1, e.project, e.server)
+	e.collectRuns(data, ch)
 
 	for _, j := range data.Job {
 		for _, t := range j.TargetMetrics {

@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/go-multierror"
 
 	"github.com/nixys/nxs-backup/misc"
+	"github.com/nixys/nxs-backup/modules/backend/targz"
 	"github.com/nixys/nxs-backup/modules/logger"
 	"github.com/nixys/nxs-backup/modules/metrics"
 	"github.com/nixys/nxs-backup/modules/storage"
@@ -33,7 +34,20 @@ type Storage interface {
 	Close() error
 }
 
+type snapshotStorage interface {
+	DeliverSnapshot(logCh chan logger.LogRecord, jobName string, snapshot DumpObject, ofs, bakType string) error
+}
+
 type Storages []Storage
+
+func (s Storages) RequiresSnapshotTime() bool {
+	for _, st := range s {
+		if _, ok := unwrapStorage(st).(snapshotStorage); ok {
+			return true
+		}
+	}
+	return false
+}
 
 func (s Storages) Len() int           { return len(s) }
 func (s Storages) Less(i, j int) bool { return s[i].IsLocal() < s[j].IsLocal() }
@@ -62,16 +76,46 @@ func (s Storages) DeleteOldBackups(logCh chan logger.LogRecord, j Job, ofsPath s
 
 func (s Storages) Delivery(logCh chan logger.LogRecord, job Job) error {
 	errs := new(multierror.Error)
+	if len(s) == 0 {
+		return nil
+	}
+	configured, encryptionEnabled := s[0].(storageWithGPG)
+	objects := job.GetDumpObjects()
+	verifyFormat := encryptionEnabled || s.RequiresSnapshotTime()
 
-	for ofs, dumpObj := range job.GetDumpObjects() {
+	for ofs, dumpObj := range objects {
 		if dumpObj.Delivered {
 			continue
+		}
+		if verifyFormat && dumpObj.encryptionDir == "" {
+			if err := targz.Validate(dumpObj.TmpFile); err != nil {
+				logCh <- logger.Log(job.GetName(), "").Errorf("Invalid prepared archive %q: %v", dumpObj.TmpFile, err)
+				errs = multierror.Append(errs, err)
+				continue
+			}
+		}
+		if encryptionEnabled && dumpObj.encryptionDir == "" {
+			var err error
+			dumpObj, err = encryptDumpObject(configured.encryptor, dumpObj)
+			if err != nil {
+				logCh <- logger.Log(job.GetName(), "").Errorf("GPG encryption for %q: %v", dumpObj.TmpFile, err)
+				errs = multierror.Append(errs, err)
+				continue
+			}
+			objects[ofs] = dumpObj
 		}
 		deliveryErrs := new(multierror.Error)
 		startTime := time.Now()
 		ok := float64(0)
 		for _, st := range s {
-			if err := st.DeliveryBackup(logCh, job.GetName(), dumpObj.TmpFile, ofs, string(job.GetType())); err != nil {
+			st = unwrapStorage(st)
+			var err error
+			if timed, ok := st.(snapshotStorage); ok {
+				err = timed.DeliverSnapshot(logCh, job.GetName(), dumpObj, ofs, string(job.GetType()))
+			} else {
+				err = st.DeliveryBackup(logCh, job.GetName(), dumpObj.TmpFile, ofs, string(job.GetType()))
+			}
+			if err != nil {
 				deliveryErrs = multierror.Append(deliveryErrs, err)
 			}
 		}
@@ -120,6 +164,12 @@ func (s Storages) CleanupTmpData(job Job) error {
 		}
 
 		// cleanup tmp backup file
+		if dumpObj.encryptionDir != "" {
+			if err := os.RemoveAll(dumpObj.encryptionDir); err != nil {
+				errs = multierror.Append(errs, err)
+			}
+			continue
+		}
 		if err := os.Remove(tmpBakFile); err != nil {
 			errs = multierror.Append(errs, err)
 		}

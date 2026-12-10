@@ -2,6 +2,7 @@ package mysql_logical
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -232,7 +233,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			metrics.BackupTimestamp: float64(startTime.Unix()),
 		})
 
-		tmpBackupFile := misc.GetFileFullPath(tmpDir, ofsPart, "sql", "", tgt.gzip)
+		tmpBackupFile := misc.GetFileFullPathAt(tmpDir, ofsPart, "sql", "", tgt.gzip, startTime)
 		err := os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm)
 		if err != nil {
 			logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
@@ -257,7 +258,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 
 		logCh <- logger.Log(j.name, "").Debugf("Created temp backups %s", tmpBackupFile)
 
-		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile}
+		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: startTime}
 
 		if !j.deferredCopying {
 			if err = j.storages.Delivery(logCh, j); err != nil {
@@ -275,7 +276,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 	return errs.ErrorOrNil()
 }
 
-func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile string, target target) error {
+func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile string, target target) (result error) {
 	var errs *multierror.Error
 
 	backupWriter, err := targz.GetGZipFileWriter(tmpBackupFile, target.gzip, j.diskRateLimit)
@@ -284,7 +285,12 @@ func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupFile string,
 		errs = multierror.Append(errs, err)
 		return errs
 	}
-	defer func() { _ = backupWriter.Close() }()
+	defer func() {
+		if err := backupWriter.Close(); err != nil {
+			logCh <- logger.Log(j.name, "").Errorf("Finalize dump: %v", err)
+			result = errors.Join(result, fmt.Errorf("finalize dump: %w", err))
+		}
+	}()
 
 	if target.isSlave {
 		_, err = target.connect.Exec("STOP SLAVE")

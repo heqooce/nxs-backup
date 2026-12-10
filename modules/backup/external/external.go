@@ -3,6 +3,7 @@ package external
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/nixys/nxs-backup/modules/backend/targz"
 	"os"
@@ -16,6 +17,7 @@ import (
 )
 
 type job struct {
+	stagingDir       string
 	needToMakeBackup bool
 	gzip             bool
 	safetyBackup     bool
@@ -111,7 +113,7 @@ func (j *job) ListBackups() interfaces.JobTargets {
 	tn := j.dumpCmd
 
 	jt[tn] = make(interfaces.TargetsOnStorages)
-	jt[tn] = j.storages.ListBackups("")
+	jt[tn] = j.storages.ListBackups(j.name)
 
 	return jt
 }
@@ -144,7 +146,13 @@ func (j *job) DeleteOldBackups(logCh chan logger.LogRecord, ofsPath string) erro
 }
 
 func (j *job) CleanupTmpData() error {
-	return j.storages.CleanupTmpData(j)
+	err := j.storages.CleanupTmpData(j)
+	clear(j.dumpedObjects)
+	if j.stagingDir != "" {
+		err = errors.Join(err, os.Remove(j.stagingDir))
+		j.stagingDir = ""
+	}
+	return err
 }
 
 func (j *job) DoBackup(logCh chan logger.LogRecord, _ string) (err error) {
@@ -205,7 +213,8 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, _ string) (err error) {
 	}
 
 	var out struct {
-		FullPath string `json:"full_path"`
+		FullPath  string          `json:"full_path"`
+		CreatedAt json.RawMessage `json:"created_at"`
 	}
 	err = json.Unmarshal(stdout.Bytes(), &out)
 	if err != nil {
@@ -213,6 +222,20 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, _ string) (err error) {
 		return err
 	}
 	tmpBackupPath := out.FullPath
+	info, err := os.Stat(tmpBackupPath)
+	if err != nil || !info.Mode().IsRegular() {
+		err = fmt.Errorf("invalid prepared backup %q: %v", tmpBackupPath, err)
+		logCh <- logger.Log(j.name, "").Error(err)
+		return err
+	}
+	var created time.Time
+	if j.storages.RequiresSnapshotTime() || misc.BackupTimeZone != nil {
+		if err = json.Unmarshal(out.CreatedAt, &created); err != nil || created.IsZero() || created.After(time.Now()) {
+			err = fmt.Errorf("external backup requires actual snapshot time in created_at (RFC3339)")
+			logCh <- logger.Log(j.name, "").Error(err)
+			return err
+		}
+	}
 	if j.gzip {
 		newTmpBackup := tmpBackupPath + ".gz"
 		if err = targz.GZip(tmpBackupPath, newTmpBackup, j.diskRateLimit); err != nil {
@@ -223,10 +246,22 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, _ string) (err error) {
 		tmpBackupPath = newTmpBackup
 	}
 
+	j.dumpedObjects[j.name] = interfaces.DumpObject{TmpFile: tmpBackupPath, CreatedAt: created}
+	if !created.IsZero() {
+		renamed, err := j.stageBackupName(tmpBackupPath, created)
+		if err != nil {
+			logCh <- logger.Log(j.name, "").Errorf("Set external backup name: %v", err)
+			return err
+		}
+		tmpBackupPath = renamed
+		j.dumpedObjects[j.name] = interfaces.DumpObject{TmpFile: tmpBackupPath, CreatedAt: created}
+	}
 	logCh <- logger.Log(j.name, "").Debugf("Created temp backup %s.", tmpBackupPath)
-
-	j.dumpedObjects[j.name] = interfaces.DumpObject{TmpFile: tmpBackupPath}
-	fileInfo, _ := os.Stat(tmpBackupPath)
+	fileInfo, err := os.Stat(tmpBackupPath)
+	if err != nil {
+		logCh <- logger.Log(j.name, "").Errorf("Read prepared backup: %v", err)
+		return err
+	}
 	j.SetOfsMetrics("", map[string]float64{
 		metrics.BackupSize: float64(fileInfo.Size()),
 	})

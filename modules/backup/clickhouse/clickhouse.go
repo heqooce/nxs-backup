@@ -231,7 +231,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			metrics.BackupTimestamp: float64(startTime.Unix()),
 		})
 
-		tmpBackupFile := misc.GetFileFullPath(tmpDir, ofsPart, "tar", "", true)
+		tmpBackupFile := misc.GetFileFullPathAt(tmpDir, ofsPart, "tar", "", true, startTime)
 
 		if err := os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm); err != nil {
 			logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
@@ -257,7 +257,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 
 		logCh <- logger.Log(j.name, "").Debugf("Created temp backups %s", tmpBackupFile)
 
-		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile}
+		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: startTime}
 
 		if !j.deferredCopying {
 			if err := j.storages.Delivery(logCh, j); err != nil {

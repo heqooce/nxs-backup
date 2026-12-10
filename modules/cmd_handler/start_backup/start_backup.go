@@ -62,41 +62,33 @@ func (sb *startBackup) Run() {
 		errs *multierror.Error
 	)
 
-	defer func() {
-		if err = sb.metricsData.SaveFile(); err != nil {
-			sb.evCh <- logger.Log("", "").Errorf("Failed to save metrics to file: %v", err)
-			errs = multierror.Append(errs, err)
-		}
-		if errs.ErrorOrNil() != nil {
-			err = fmt.Errorf("Some of backups failed with next errors:\n%w", errs)
-		}
-		sb.done <- err
-	}()
+	defer func() { sb.done <- errs.ErrorOrNil() }()
 
 	if sb.initErr != nil {
+		errs = multierror.Append(errs, sb.initErr)
 		sb.evCh <- logger.Log("", "").Errorf("Backup plan initialised with errors: %v", sb.initErr)
 	}
 
 	sb.evCh <- logger.Log("", "").Info("Backup starting.")
 
-	// Crate lockfile
 	lock, err := lockfile.New(path.Join(os.TempDir(), "nxs-backup.lck"))
-	if sb.waitPrev != 0 {
-		now := time.Now()
-		waitTill := now.Add(time.Minute * sb.waitPrev)
-		for waitTill.After(time.Now()) {
-			if err = lock.TryLock(); err != nil {
-				time.Sleep(time.Second * 5)
-			} else {
-				break
-			}
-		}
-	} else {
+	if err != nil {
+		errs = multierror.Append(errs, err)
+		return
+	}
+	waitUntil := time.Now().Add(time.Minute * sb.waitPrev)
+	for {
 		err = lock.TryLock()
+		remaining := time.Until(waitUntil)
+		if err == nil || remaining <= 0 {
+			break
+		}
+		time.Sleep(min(5*time.Second, remaining))
 	}
 	if err != nil {
-		err = fmt.Errorf("Can't start nxs-backup. Another nxs-backup process already running. ")
+		err = fmt.Errorf("cannot acquire backup lock: %w", err)
 		sb.evCh <- logger.Log("", "").Error(err)
+		errs = multierror.Append(errs, err)
 		return
 	}
 	defer func() { _ = lock.Unlock() }()
@@ -105,7 +97,7 @@ func (sb *startBackup) Run() {
 		if len(sb.extJobs) > 0 {
 			sb.evCh <- logger.Log("", "").Info("Starting backup external jobs.")
 			for _, job := range sb.extJobs {
-				if err := backup.Perform(sb.evCh, job); err != nil {
+				if err := sb.runJob(job); err != nil {
 					errs = multierror.Append(errs, err)
 				}
 			}
@@ -117,7 +109,7 @@ func (sb *startBackup) Run() {
 		if len(sb.dbJobs) > 0 {
 			sb.evCh <- logger.Log("", "").Info("Starting backup databases jobs.")
 			for _, job := range sb.dbJobs {
-				if err := backup.Perform(sb.evCh, job); err != nil {
+				if err := sb.runJob(job); err != nil {
 					errs = multierror.Append(errs, err)
 				}
 			}
@@ -129,7 +121,7 @@ func (sb *startBackup) Run() {
 		if len(sb.fileJobs) > 0 {
 			sb.evCh <- logger.Log("", "").Info("Starting backup files jobs.")
 			for _, job := range sb.fileJobs {
-				if err := backup.Perform(sb.evCh, job); err != nil {
+				if err := sb.runJob(job); err != nil {
 					errs = multierror.Append(errs, err)
 				}
 			}
@@ -139,10 +131,24 @@ func (sb *startBackup) Run() {
 	}
 
 	if job, ok := sb.jobs[sb.jobName]; ok {
-		if err = backup.Perform(sb.evCh, job); err != nil {
+		if err = sb.runJob(job); err != nil {
 			errs = multierror.Append(errs, err)
 		}
 	}
 
 	sb.evCh <- logger.Log("", "").Infof("Backup finished.\n")
+}
+
+func (sb *startBackup) runJob(job interfaces.Job) error {
+	started := time.Now()
+	result, runErr := backup.Perform(sb.evCh, job)
+	if !result.Attempted {
+		return runErr
+	}
+	sb.metricsData.RecordRun(job.GetName(), started, time.Now(), result.Snapshot, result.Delivered, runErr == nil)
+	if err := sb.metricsData.SaveFile(); err != nil {
+		sb.evCh <- logger.Log(job.GetName(), "").Errorf("Save backup metrics: %v", err)
+		return multierror.Append(runErr, err).ErrorOrNil()
+	}
+	return runErr
 }

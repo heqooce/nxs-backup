@@ -16,6 +16,7 @@ import (
 )
 
 type ConfOpts struct {
+	TimeZone        string               `conf:"time_zone"`
 	ProjectName     string               `conf:"project_name"`
 	ServerName      string               `conf:"server_name" conf_extraopts:"default=localhost"`
 	Notifications   notificationsConf    `conf:"notifications"`
@@ -74,7 +75,16 @@ type webhookConf struct {
 	MessageLevel      string                 `conf:"message_level" conf_extraopts:"default=warn"`
 }
 
+type gpgConf struct {
+	PublicKeyFile        string  `conf:"public_key_file"`
+	RecipientFingerprint string  `conf:"recipient_fingerprint"`
+	PassphraseEnv        string  `conf:"passphrase_env"`
+	Passphrase           *string `conf:"passphrase"`
+}
+
 type jobConf struct {
+	BackupMaxAge     string          `conf:"backup_max_age"`
+	GPG              *gpgConf        `conf:"gpg"`
 	SafetyBackup     bool            `conf:"safety_backup" conf_extraopts:"default=false"`
 	DeferredCopying  bool            `conf:"deferred_copying" conf_extraopts:"default=false"`
 	SkipBackupRotate bool            `conf:"skip_backup_rotate" conf_extraopts:"default=false"` // deprecated, used by external
@@ -134,10 +144,12 @@ type sourceConnectConf struct {
 }
 
 type storageConf struct {
-	StorageName  string        `conf:"storage_name" conf_extraopts:"required"`
-	BackupPath   string        `conf:"backup_path" conf_extraopts:"required"`
-	EnableRotate bool          `conf:"enable_rotate" conf_extraopts:"default=true"`
-	Retention    retentionConf `conf:"retention" conf_extraopts:"required"`
+	AuditMetadataSince string        `conf:"audit_metadata_since"`
+	UploadGraceSeconds int           `conf:"upload_grace_seconds"`
+	StorageName        string        `conf:"storage_name" conf_extraopts:"required"`
+	BackupPath         string        `conf:"backup_path" conf_extraopts:"required"`
+	EnableRotate       bool          `conf:"enable_rotate" conf_extraopts:"default=true"`
+	Retention          retentionConf `conf:"retention" conf_extraopts:"required"`
 }
 
 type retentionConf struct {
@@ -170,6 +182,7 @@ type s3ConnConf struct {
 }
 
 type sftpConnConf struct {
+	KnownHostsFile string        `conf:"known_hosts_file"`
 	User           string        `conf:"user" conf_extraopts:"required"`
 	Host           string        `conf:"host" conf_extraopts:"required"`
 	Port           int           `conf:"port" conf_extraopts:"default=22"`

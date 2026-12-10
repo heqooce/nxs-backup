@@ -2,6 +2,7 @@ package psql_logical
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -258,7 +259,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			metrics.BackupTimestamp: float64(startTime.Unix()),
 		})
 
-		tmpBackupFile := misc.GetFileFullPath(tmpDir, ofsPart, "sql", "", tgt.gzip)
+		tmpBackupFile := misc.GetFileFullPathAt(tmpDir, ofsPart, "sql", "", tgt.gzip, startTime)
 		err := os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm)
 		if err != nil {
 			logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
@@ -283,7 +284,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 
 		logCh <- logger.Log(j.name, "").Debugf("Created temp backups %s", tmpBackupFile)
 
-		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile}
+		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: startTime}
 
 		if !j.deferredCopying {
 			if err = j.storages.Delivery(logCh, j); err != nil {
@@ -301,7 +302,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 	return errs.ErrorOrNil()
 }
 
-func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupPath string, target target) error {
+func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupPath string, target target) (result error) {
 	var stderr bytes.Buffer
 
 	backupWriter, err := targz.GetGZipFileWriter(tmpBackupPath, target.gzip, j.diskRateLimit)
@@ -309,7 +310,12 @@ func (j *job) createTmpBackup(logCh chan logger.LogRecord, tmpBackupPath string,
 		logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp file. Error: %s", err)
 		return err
 	}
-	defer func() { _ = backupWriter.Close() }()
+	defer func() {
+		if err := backupWriter.Close(); err != nil {
+			logCh <- logger.Log(j.name, "").Errorf("Finalize dump: %v", err)
+			result = errors.Join(result, fmt.Errorf("finalize dump: %w", err))
+		}
+	}()
 
 	var args []string
 	// define command args

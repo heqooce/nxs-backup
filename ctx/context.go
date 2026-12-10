@@ -37,14 +37,15 @@ type Ctx struct {
 }
 
 type app struct {
-	waitTimeout time.Duration
-	jobs        map[string]interfaces.Job
-	fileJobs    interfaces.Jobs
-	dbJobs      interfaces.Jobs
-	extJobs     interfaces.Jobs
-	initErrs    *multierror.Error
-	metricsData *metrics.Data
-	serverBind  string
+	expectations []metrics.JobExpectation
+	waitTimeout  time.Duration
+	jobs         map[string]interfaces.Job
+	fileJobs     interfaces.Jobs
+	dbJobs       interfaces.Jobs
+	extJobs      interfaces.Jobs
+	initErrs     *multierror.Error
+	metricsData  *metrics.Data
+	serverBind   string
 }
 
 func AppCtxInit() (any, error) {
@@ -109,6 +110,7 @@ func AppCtxInit() (any, error) {
 			list_backups.Opts{
 				InitErr:  a.initErrs.ErrorOrNil(),
 				Done:     c.Done,
+				Events:   c.EventCh,
 				JobName:  ra.CmdParams.(*StartCmd).JobName,
 				FileJobs: a.fileJobs,
 				DBJobs:   a.dbJobs,
@@ -140,15 +142,21 @@ func AppCtxInit() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if a.metricsData == nil {
+		if !a.metricsData.Enabled {
 			err = fmt.Errorf("server metrics disabled by config")
 			printInitError("Init err:\n%s", err)
 			return nil, err
+		}
+		if err := a.metricsData.StartMonitoring(a.expectations, time.Now()); err != nil {
+			return nil, fmt.Errorf("initialize backup monitoring: %w", err)
 		}
 		c.Cmd, err = api_server.Init(
 			api_server.Opts{
 				Bind:           a.serverBind,
 				MetricFilePath: a.metricsData.MetricFilePath(),
+				Project:        a.metricsData.Project,
+				Server:         a.metricsData.Server,
+				Expectations:   a.expectations,
 				Log:            c.Log,
 				Done:           c.Done,
 			},
@@ -181,13 +189,39 @@ func appInit(c *Ctx, cfgPath string) (app, error) {
 		return a, err
 	}
 
+	var backupZone *time.Location
+	if conf.TimeZone != "" {
+		backupZone, err = time.LoadLocation(conf.TimeZone)
+		if err != nil {
+			return a, fmt.Errorf("invalid time_zone %q: %w", conf.TimeZone, err)
+		}
+	}
+	misc.BackupTimeZone = backupZone
+
 	a.waitTimeout = conf.WaitingTimeout
 	a.serverBind = conf.Server.Bind
+
+	for _, job := range conf.Jobs {
+		expectation := metrics.JobExpectation{Name: job.Name}
+		if job.BackupMaxAge != "" {
+			expectation.MaxAge, err = time.ParseDuration(job.BackupMaxAge)
+			if err != nil || expectation.MaxAge <= 0 {
+				return a, fmt.Errorf("job %q: backup_max_age must be a positive duration such as 26h", job.Name)
+			}
+		}
+		a.expectations = append(a.expectations, expectation)
+	}
+	metricsServer := conf.ServerName
+	if metricsServer == "" || metricsServer == "localhost" {
+		if host, err := os.Hostname(); err == nil && host != "" {
+			metricsServer = host
+		}
+	}
 
 	a.metricsData = metrics.InitData(
 		metrics.DataOpts{
 			Project:     conf.ProjectName,
-			Server:      conf.ServerName,
+			Server:      metricsServer,
 			MetricsFile: conf.Server.Metrics.FilePath,
 			Enabled:     false,
 		},
