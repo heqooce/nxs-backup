@@ -182,13 +182,14 @@ type s3ConnConf struct {
 }
 
 type sftpConnConf struct {
-	KnownHostsFile string        `conf:"known_hosts_file"`
-	User           string        `conf:"user" conf_extraopts:"required"`
-	Host           string        `conf:"host" conf_extraopts:"required"`
-	Port           int           `conf:"port" conf_extraopts:"default=22"`
-	Password       string        `conf:"password"`
-	KeyFile        string        `conf:"key_file"`
-	ConnectTimeout time.Duration `conf:"connection_timeout" conf_extraopts:"default=10"`
+	KnownHostsFile   string        `conf:"known_hosts_file"`
+	HostKeyAlgorithm string        `conf:"host_key_algorithm"`
+	User             string        `conf:"user" conf_extraopts:"required"`
+	Host             string        `conf:"host" conf_extraopts:"required"`
+	Port             int           `conf:"port" conf_extraopts:"default=22"`
+	Password         string        `conf:"password"`
+	KeyFile          string        `conf:"key_file"`
+	ConnectTimeout   time.Duration `conf:"connection_timeout" conf_extraopts:"default=10"`
 }
 
 type ftpConnConf struct {

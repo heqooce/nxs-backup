@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,13 +37,14 @@ type SFTP struct {
 }
 
 type Opts struct {
-	KnownHostsFile string
-	User           string
-	Host           string
-	Port           int
-	Password       string
-	KeyFile        string
-	ConnectTimeout time.Duration
+	KnownHostsFile   string
+	HostKeyAlgorithm string
+	User             string
+	Host             string
+	Port             int
+	Password         string
+	KeyFile          string
+	ConnectTimeout   time.Duration
 }
 
 func Init(name string, opts Opts, rl int64) (*SFTP, error) {
@@ -57,9 +59,16 @@ func Init(name string, opts Opts, rl int64) (*SFTP, error) {
 	sshConfig := &ssh.ClientConfig{
 		User:            opts.User,
 		Auth:            []ssh.AuthMethod{},
-		HostKeyCallback: hostKeyCheck,
+		HostKeyCallback: describeHostKeyMismatch(hostKeyCheck),
 		Timeout:         opts.ConnectTimeout * time.Second,
 		ClientVersion:   "SSH-2.0-" + "nxs-backup/" + misc.VERSION,
+	}
+
+	if opts.HostKeyAlgorithm != "" {
+		if !slices.Contains(ssh.SupportedAlgorithms().HostKeys, opts.HostKeyAlgorithm) {
+			return nil, fmt.Errorf("unsupported SFTP host_key_algorithm %q", opts.HostKeyAlgorithm)
+		}
+		sshConfig.HostKeyAlgorithms = []string{opts.HostKeyAlgorithm}
 	}
 
 	if opts.Password != "" {
