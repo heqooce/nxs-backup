@@ -1,0 +1,36 @@
+groups:
+  - name: nxs-backup
+    rules:
+      - alert: NxsBackupStale
+        expr: |
+          (time() - nxs_backup_job_freshness_reference_timestamp_seconds)
+            > nxs_backup_job_max_age_seconds
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Нет свежей копии: {{ $labels.server }} / {{ $labels.job_name }}'
+          description: 'Порог свежести задания превышен. Экспортёр: {{ $labels.instance }}.'
+      - alert: NxsBackupJobFailed
+        expr: nxs_backup_job_last_run_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Задание завершилось ошибкой: {{ $labels.server }} / {{ $labels.job_name }}'
+          description: 'Последний завершённый запуск неуспешен. Экспортёр: {{ $labels.instance }}.'
+      - alert: NxsBackupMetricsUnreadable
+        expr: nxs_backup_metrics_read_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Не читается файл метрик nxs-backup на {{ $labels.server }}'
+          description: 'Экспортёр: {{ $labels.instance }}.'
+      - alert: NxsBackupExporterDown
+        expr: up{job="nxs-backup"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Экспортёр nxs-backup недоступен на {{ $labels.instance }}'
