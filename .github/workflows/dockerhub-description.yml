@@ -10,6 +10,7 @@ on:
 
 jobs:
   dockerHubDescription:
+    if: github.repository == 'nixys/nxs-backup'
     runs-on: ubuntu-latest
     environment: secure
     steps:
