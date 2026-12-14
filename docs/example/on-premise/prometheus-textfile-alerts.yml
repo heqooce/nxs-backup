@@ -1,0 +1,45 @@
+groups:
+  - name: nxs-backup-textfile
+    rules:
+      - alert: NxsBackupStale
+        expr: |
+          (time() - nxs_backup_job_freshness_reference_timestamp_seconds)
+            > nxs_backup_job_max_age_seconds
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Нет свежей копии: {{ $labels.server }} / {{ $labels.job_name }}'
+          description: 'Порог свежести задания превышен. Экспортёр: {{ $labels.instance }}.'
+      - alert: NxsBackupJobFailed
+        expr: nxs_backup_job_last_run_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Задание завершилось ошибкой: {{ $labels.server }} / {{ $labels.job_name }}'
+          description: 'Последний завершённый запуск неуспешен. Экспортёр: {{ $labels.instance }}.'
+      - alert: NxsBackupTextfileMissing
+        expr: |
+          (up{nxs_backup="true"} == 1)
+            unless on(job, instance)
+          node_textfile_mtime_seconds{nxs_backup="true",file=~"(.*/)?nxs-backup[.]prom"}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Нет файла nxs-backup.prom на {{ $labels.instance }}'
+      - alert: NxsBackupTextfileError
+        expr: node_textfile_scrape_error{nxs_backup="true"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Ошибка Textfile Collector на {{ $labels.instance }}'
+      - alert: NxsBackupNodeExporterDown
+        expr: up{nxs_backup="true"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Недоступен node_exporter на {{ $labels.instance }}'

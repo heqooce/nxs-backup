@@ -99,11 +99,56 @@ gpg:
 
 ## Метрики и алерты заданий
 
+### node_exporter Textfile Collector
+
+Если node_exporter уже собирает файлы из `/var/lib/prometheus/node-exporter`,
+добавьте параметры в существующий раздел `server` основного конфига.
+
+```yaml
+server:
+  metrics:
+    enabled: true
+    mode: textfile
+    textfile_path: /var/lib/prometheus/node-exporter/nxs-backup.prom
+    metrics_file_path: /var/lib/nxs-backup/nxs-backup.metrics
+```
+
+Используйте фактический каталог из `--collector.textfile.directory`.
+Пользователю задания нужна запись в оба каталога, а node_exporter должен
+читать файл .prom. Храните двоичное состояние отдельно. При переходе
+с HTTP сохраните прежний путь к состоянию, чтобы не потерять историю.
+
+Для заданий от root выполните один раз и повторите команду `metrics`
+после изменения списка заданий или порогов.
+
+```bash
+sudo install -d -m 0750 /var/lib/nxs-backup
+sudo /usr/local/bin/nxs-backup metrics
+curl -fsS http://127.0.0.1:9100/metrics | grep -E '^(nxs_backup_|node_textfile_)'
+```
+
+Команда `metrics` публикует текущее состояние без запуска бэкапа.
+При каждом сохранении результатов `start` атомарно заменяет файл .prom
+под блокировкой общего состояния. Отдельный процесс `server` не требуется.
+Если публикация не удалась, исправьте причину и повторите `metrics`.
+Предыдущий файл может остаться доступным, поэтому настройте
+`backup_max_age` для каждого задания.
+
+Добавьте метку `nxs_backup="true"` только целям node_exporter с резервным
+копированием. Подключите [правила для textfile](prometheus-textfile-alerts.yml)
+вместо правил для HTTP. Ошибка коллектора может относиться к любому .prom
+на узле. Учитывайте, что метки цели с именами server или project могут
+перекрывать одноимённые метки приложения.
+
+### Встроенный HTTP-экспортёр (по умолчанию)
+
 Включите `server.metrics.enabled`, запустите экспортёр командой
 `nxs-backup server` и направьте Prometheus на его `/metrics`. Процессы
 `start` и `server` используют один и тот же `server.metrics.metrics_file_path`.
 Метрики задания содержат метки `project`, `server` и `job_name`. Если
 `server_name` опущен или равен `localhost`, экспортёр использует hostname узла.
+
+### Контроль свежести для обоих режимов
 
 Для контроля свежести задайте в конфигурации конкретного задания:
 
@@ -123,7 +168,7 @@ backup_max_age: 26h
 запуск и ошибка доставки сохраняют время прошлой успешной копии. Ошибка
 ротации отражается в статусе запуска отдельно от состоявшейся доставки.
 
-Подключите [пример правил Prometheus](prometheus-backup-alerts.yml). Пример
+Для HTTP подключите [пример правил Prometheus](prometheus-backup-alerts.yml). Пример
 ожидает scrape job с именем `nxs-backup`. Выдержка `for: 15m` позволяет
 успешному повторному запуску снять кратковременный сбой. В Alertmanager
 можно группировать уведомления по `project`, `server`, `instance` и `job_name`.

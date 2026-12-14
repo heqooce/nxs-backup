@@ -5,6 +5,7 @@ import (
 	"github.com/nixys/nxs-backup/modules/cmd_handler/list_backups"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -64,6 +65,22 @@ func AppCtxInit() (any, error) {
 	c.Log = l
 
 	switch ra.Cmd {
+	case exportMetrics:
+		conf, err := readConfig(ra.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		var a app
+		if err := a.initMetrics(conf); err != nil {
+			return nil, err
+		}
+		if !a.metricsData.Enabled || conf.Server.Metrics.Mode != "textfile" {
+			return nil, fmt.Errorf("metrics requires server.metrics.enabled and mode textfile")
+		}
+		if err := a.metricsData.StartMonitoring(a.expectations, time.Now()); err != nil {
+			return nil, fmt.Errorf("write textfile: %w", err)
+		}
+		return nil, misc.ErrArgSuccessExit
 	case update:
 		c.Cmd = self_update.Init(
 			self_update.Opts{
@@ -201,41 +218,20 @@ func appInit(c *Ctx, cfgPath string) (app, error) {
 	a.waitTimeout = conf.WaitingTimeout
 	a.serverBind = conf.Server.Bind
 
-	for _, job := range conf.Jobs {
-		expectation := metrics.JobExpectation{Name: job.Name}
-		if job.BackupMaxAge != "" {
-			expectation.MaxAge, err = time.ParseDuration(job.BackupMaxAge)
-			if err != nil || expectation.MaxAge <= 0 {
-				return a, fmt.Errorf("job %q: backup_max_age must be a positive duration such as 26h", job.Name)
-			}
-		}
-		a.expectations = append(a.expectations, expectation)
+	if err := a.initMetrics(conf); err != nil {
+		return a, err
 	}
-	metricsServer := conf.ServerName
-	if metricsServer == "" || metricsServer == "localhost" {
-		if host, err := os.Hostname(); err == nil && host != "" {
-			metricsServer = host
-		}
-	}
-
-	a.metricsData = metrics.InitData(
-		metrics.DataOpts{
-			Project:     conf.ProjectName,
-			Server:      metricsServer,
-			MetricsFile: conf.Server.Metrics.FilePath,
-			Enabled:     false,
-		},
-	)
 
 	if conf.Server.Metrics.Enabled {
 		nva := 0.0
-		ver, _ := semver.NewVersion(misc.VERSION)
-		newVer, _, _ := misc.CheckNewVersionAvailable(strconv.FormatUint(ver.Major(), 10))
-		if newVer != "" {
-			nva = 1
+		ver, parseErr := semver.NewVersion(misc.VERSION)
+		if parseErr == nil {
+			newVer, _, _ := misc.CheckNewVersionAvailable(strconv.FormatUint(ver.Major(), 10))
+			if newVer != "" {
+				nva = 1
+			}
+			a.metricsData.NewVersionAvailable = nva
 		}
-		a.metricsData.NewVersionAvailable = nva
-		a.metricsData.Enabled = true
 	}
 
 	if err = logInit(c, conf.LogFile, conf.LogLevel); err != nil {
@@ -335,4 +331,49 @@ func getRateLimit(limit *string) (rl int64, err error) {
 	}
 
 	return
+}
+
+func (a *app) initMetrics(conf ConfOpts) error {
+	var err error
+	cfg := conf.Server.Metrics
+	var output string
+	switch cfg.Mode {
+	case "", "http":
+	case "textfile":
+		output = filepath.Clean(cfg.TextfilePath)
+		if !filepath.IsAbs(output) || filepath.Ext(output) != ".prom" || filepath.Ext(cfg.FilePath) == ".prom" {
+			return fmt.Errorf("textfile mode requires an absolute textfile_path ending in .prom and a separate non-.prom metrics_file_path")
+		}
+	default:
+		return fmt.Errorf("unknown server.metrics.mode %q", cfg.Mode)
+	}
+	for _, job := range conf.Jobs {
+		expectation := metrics.JobExpectation{Name: job.Name}
+		if job.BackupMaxAge != "" {
+			expectation.MaxAge, err = time.ParseDuration(job.BackupMaxAge)
+			if err != nil || expectation.MaxAge <= 0 {
+				return fmt.Errorf("job %q: backup_max_age must be a positive duration such as 26h", job.Name)
+			}
+		}
+		a.expectations = append(a.expectations, expectation)
+	}
+	metricsServer := conf.ServerName
+	if metricsServer == "" || metricsServer == "localhost" {
+		if host, err := os.Hostname(); err == nil && host != "" {
+			metricsServer = host
+		}
+	}
+
+	a.metricsData = metrics.InitData(
+		metrics.DataOpts{
+			Project:      conf.ProjectName,
+			Server:       metricsServer,
+			MetricsFile:  conf.Server.Metrics.FilePath,
+			Enabled:      cfg.Enabled,
+			TextfilePath: output,
+			Expectations: a.expectations,
+		},
+	)
+
+	return nil
 }

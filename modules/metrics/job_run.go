@@ -18,6 +18,13 @@ type JobRun struct {
 
 // StartMonitoring persists the initial freshness window before the exporter serves metrics.
 func (md *Data) StartMonitoring(jobs []JobExpectation, now time.Time) error {
+	if md.initializeWindows(jobs, now) || md.textfilePath != "" {
+		return md.SaveFile()
+	}
+	return nil
+}
+
+func (md *Data) initializeWindows(jobs []JobExpectation, now time.Time) bool {
 	if md.Runs == nil {
 		md.Runs = make(map[string]JobRun)
 	}
@@ -33,10 +40,7 @@ func (md *Data) StartMonitoring(jobs []JobExpectation, now time.Time) error {
 			changed = true
 		}
 	}
-	if changed {
-		return md.SaveFile()
-	}
-	return nil
+	return changed
 }
 
 func (md *Data) RecordRun(job string, started, finished, snapshot time.Time, delivered, success bool) {

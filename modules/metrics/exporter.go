@@ -9,6 +9,7 @@ import (
 )
 
 type Exporter struct {
+	snapshot       *Data
 	project        string
 	server         string
 	expectations   map[string]JobExpectation
@@ -102,7 +103,11 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 // This function is called when a scrape is performed on the /metrics page
 func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 
-	data, err := readFile(e.metricFilePath)
+	data := e.snapshot
+	var err error
+	if data == nil {
+		data, err = readFile(e.metricFilePath)
+	}
 	if err != nil {
 		ch <- prometheus.MustNewConstMetric(metricsReadSuccess, prometheus.GaugeValue, 0, e.project, e.server)
 		e.log.Warnf("Failed to read metric file: %v", err)

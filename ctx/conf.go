@@ -45,8 +45,10 @@ type serverConf struct {
 }
 
 type metricsConf struct {
-	Enabled  bool   `conf:"enabled" conf_extraopts:"default=true"`
-	FilePath string `conf:"metrics_file_path" conf_extraopts:"default=/tmp/nxs-backup.metrics"`
+	Mode         string `conf:"mode" conf_extraopts:"default=http"`
+	TextfilePath string `conf:"textfile_path"`
+	Enabled      bool   `conf:"enabled" conf_extraopts:"default=true"`
+	FilePath     string `conf:"metrics_file_path" conf_extraopts:"default=/tmp/nxs-backup.metrics"`
 }
 
 type notificationsConf struct {

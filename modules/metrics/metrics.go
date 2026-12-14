@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nightlyone/lockfile"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 	"github.com/vmihailenco/msgpack"
 
 	"github.com/nixys/nxs-backup/misc"
@@ -35,7 +37,9 @@ type Data struct {
 	Job  map[string]JobData
 	Runs map[string]JobRun
 
-	metricsFile string
+	metricsFile  string
+	textfilePath string
+	expectations []JobExpectation
 }
 
 type JobData struct {
@@ -51,6 +55,8 @@ type TargetData struct {
 }
 
 type DataOpts struct {
+	TextfilePath        string
+	Expectations        []JobExpectation
 	Project             string
 	Server              string
 	MetricsFile         string
@@ -68,6 +74,8 @@ func InitData(opts DataOpts) *Data {
 		Enabled:             opts.Enabled,
 		Job:                 make(map[string]JobData),
 		metricsFile:         opts.MetricsFile,
+		textfilePath:        opts.TextfilePath,
+		expectations:        opts.Expectations,
 	}
 }
 
@@ -126,6 +134,9 @@ func (md *Data) SaveFile() error {
 		}
 	}
 	md.mergeRuns(od.Runs)
+	if md.textfilePath != "" {
+		md.initializeWindows(md.expectations, time.Now())
+	}
 
 	f, err := os.CreateTemp(filepath.Dir(md.metricsFile), ".nxs-metrics-")
 	if err != nil {
@@ -136,7 +147,23 @@ func (md *Data) SaveFile() error {
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), md.metricsFile)
+	if err := os.Rename(f.Name(), md.metricsFile); err != nil {
+		return err
+	}
+	if md.textfilePath == "" {
+		return nil
+	}
+
+	// Publish the merged snapshot before releasing the state lock.
+	exporter := InitExporter(ExporterOpts{
+		Project: md.Project, Server: md.Server, Expectations: md.expectations, Log: logrus.New(),
+	})
+	exporter.snapshot = md
+	registry := prometheus.NewRegistry()
+	if err := registry.Register(exporter); err != nil {
+		return err
+	}
+	return prometheus.WriteToTextfile(md.textfilePath, registry)
 }
 
 func readFile(path string) (*Data, error) {

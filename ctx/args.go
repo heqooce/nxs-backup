@@ -13,13 +13,14 @@ import (
 type command string
 
 const (
-	start     command = "start"
-	server    command = "server"
-	generate  command = "generate"
-	update    command = "update"
-	lsBackups command = "ls_backups"
-	testCfg   command = "test_cfg"
-	unknown   command = "unknown"
+	exportMetrics command = "metrics"
+	start         command = "start"
+	server        command = "server"
+	generate      command = "generate"
+	update        command = "update"
+	lsBackups     command = "ls_backups"
+	testCfg       command = "test_cfg"
+	unknown       command = "unknown"
 )
 
 // ArgsParams contains parameters read from command line, command parameters and command handler
@@ -53,6 +54,7 @@ type UpdateCmd struct {
 
 type args struct {
 	Start    *StartCmd    `arg:"subcommand:start"`
+	Metrics  *struct{}    `arg:"subcommand:metrics" help:"Write node_exporter textfile without running backups"`
 	Server   *ServerCmd   `arg:"subcommand:server"`
 	Generate *GenerateCmd `arg:"subcommand:generate"`
 	Update   *UpdateCmd   `arg:"subcommand:update"`
@@ -103,6 +105,8 @@ func getCmd(argCmd string) command {
 	switch command(argCmd) {
 	case start:
 		return start
+	case exportMetrics:
+		return exportMetrics
 	case server:
 		return server
 	case generate:
