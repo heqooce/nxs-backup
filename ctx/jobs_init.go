@@ -184,6 +184,7 @@ func jobsInit(o jobsOpts) ([]interfaces.Job, error) {
 
 			for _, src := range j.Sources {
 				sources = append(sources, desc_files.SourceParams{
+					Direct:      src.Tar != nil && !*src.Tar,
 					Name:        src.Name,
 					Targets:     src.Targets,
 					Excludes:    src.Excludes,

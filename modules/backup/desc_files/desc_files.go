@@ -21,6 +21,7 @@ import (
 )
 
 type job struct {
+	stagingDirs      []string
 	name             string
 	tmpDir           string
 	needToMakeBackup bool
@@ -34,6 +35,7 @@ type job struct {
 }
 
 type target struct {
+	direct      bool
 	path        string
 	gzip        bool
 	saveAbsPath bool
@@ -53,6 +55,7 @@ type JobParams struct {
 }
 
 type SourceParams struct {
+	Direct      bool
 	Name        string
 	Targets     []string
 	Excludes    []string
@@ -62,11 +65,26 @@ type SourceParams struct {
 
 func Init(jp JobParams) (interfaces.Job, error) {
 
-	// check if tar and gzip available
-	if _, err := exec_cmd.Exec("tar", "--version"); err != nil {
-		return nil, fmt.Errorf("Job `%s` init failed. Can't check `tar` version. Please install `tar`. Error: %s ", jp.Name, err)
+	needTar := false
+	for _, src := range jp.Sources {
+		if !src.Direct {
+			needTar = true
+			continue
+		}
+		if src.Gzip || len(src.Excludes) != 0 || len(src.Targets) != 1 {
+			return nil, fmt.Errorf("job %q: tar: false requires one file, gzip: false and no excludes", jp.Name)
+		}
+		for _, st := range jp.Storages {
+			if !(interfaces.Storages{st}).RequiresSnapshotTime() {
+				return nil, fmt.Errorf("job %q: tar: false requires SFTP storage", jp.Name)
+			}
+		}
 	}
-
+	if needTar {
+		if _, err := exec_cmd.Exec("tar", "--version"); err != nil {
+			return nil, fmt.Errorf("Job `%s` init failed. Can't check `tar` version. Please install `tar`. Error: %s ", jp.Name, err)
+		}
+	}
 	j := job{
 		name:             jp.Name,
 		tmpDir:           jp.TmpDir,
@@ -90,15 +108,18 @@ func Init(jp JobParams) (interfaces.Job, error) {
 
 		for _, targetPattern := range src.Targets {
 
-			for strings.HasSuffix(targetPattern, "/") {
-				targetPattern = strings.TrimSuffix(targetPattern, "/")
+			if src.Direct && (!filepath.IsAbs(targetPattern) || strings.ContainsAny(targetPattern, "*?[")) {
+				return nil, fmt.Errorf("tar: false requires an absolute file path without wildcards: %q", targetPattern)
 			}
-
-			targetOfsList, err := filepath.Glob(targetPattern)
-			if err != nil {
-				return nil, fmt.Errorf("Job `%s` init failed. Unable to process pattern: %s. Error: %s. ", jp.Name, targetPattern, err)
+			targetOfsList := []string{targetPattern}
+			if !src.Direct {
+				targetPattern = strings.TrimRight(targetPattern, "/")
+				var err error
+				targetOfsList, err = filepath.Glob(targetPattern)
+				if err != nil {
+					return nil, fmt.Errorf("Job `%s` init failed. Unable to process pattern: %s. Error: %s. ", jp.Name, targetPattern, err)
+				}
 			}
-
 			for _, ofsFullPath := range targetOfsList {
 				var excludes []string
 
@@ -121,6 +142,7 @@ func Init(jp JobParams) (interfaces.Job, error) {
 
 					j.targets[ofs] = target{
 						path:        ofsFullPath,
+						direct:      src.Direct,
 						gzip:        src.Gzip,
 						saveAbsPath: src.SaveAbsPath,
 						excludes:    excludes,
@@ -198,7 +220,12 @@ func (j *job) DeleteOldBackups(logCh chan logger.LogRecord, ofsPath string) erro
 }
 
 func (j *job) CleanupTmpData() error {
-	return j.storages.CleanupTmpData(j)
+	err := j.storages.CleanupTmpData(j)
+	for _, dir := range j.stagingDirs {
+		err = errors.Join(err, os.Remove(dir))
+	}
+	j.stagingDirs = nil
+	return err
 }
 
 func (j *job) NeedToMakeBackup() bool {
@@ -224,23 +251,40 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			metrics.BackupTimestamp: float64(startTime.Unix()),
 		})
 
-		tmpBackupFile := misc.GetFileFullPathAt(tmpDir, ofsPart, "tar", "", tgt.gzip, startTime)
-		err := os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm)
-		if err != nil {
-			logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
-			errs = multierror.Append(errs, err)
-			continue
-		}
+		var tmpBackupFile string
+		var fileInfo os.FileInfo
+		var err error
+		created := startTime
+		if tgt.direct {
+			tmpBackupFile, fileInfo, err = stageFile(tmpDir, tgt.path, misc.BackupTime)
+			if err == nil {
+				j.stagingDirs = append(j.stagingDirs, filepath.Dir(tmpBackupFile))
+				created = fileInfo.ModTime()
+				j.SetOfsMetrics(ofsPart, map[string]float64{metrics.BackupTimestamp: float64(created.Unix())})
+			}
+		} else {
+			tmpBackupFile = misc.GetFileFullPathAt(tmpDir, ofsPart, "tar", "", tgt.gzip, startTime)
+			err = os.MkdirAll(path.Dir(tmpBackupFile), os.ModePerm)
+			if err != nil {
+				logCh <- logger.Log(j.name, "").Errorf("Unable to create tmp dir with next error: %s", err)
+				errs = multierror.Append(errs, err)
+				continue
+			}
 
-		if err = targz.Tar(targz.TarOpts{
-			Src:         tgt.path,
-			Dst:         tmpBackupFile,
-			Incremental: false,
-			Gzip:        tgt.gzip,
-			SaveAbsPath: tgt.saveAbsPath,
-			RateLim:     j.diskRateLimit,
-			Excludes:    tgt.excludes,
-		}); err != nil {
+			err = targz.Tar(targz.TarOpts{
+				Src:         tgt.path,
+				Dst:         tmpBackupFile,
+				Incremental: false,
+				Gzip:        tgt.gzip,
+				SaveAbsPath: tgt.saveAbsPath,
+				RateLim:     j.diskRateLimit,
+				Excludes:    tgt.excludes,
+			})
+			if err == nil {
+				fileInfo, err = os.Stat(tmpBackupFile)
+			}
+		}
+		if err != nil {
 			j.SetOfsMetrics(ofsPart, map[string]float64{
 				metrics.BackupTime: float64(time.Since(startTime).Nanoseconds() / 1e6),
 			})
@@ -252,7 +296,6 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 			errs = multierror.Append(errs, err)
 			continue
 		}
-		fileInfo, _ := os.Stat(tmpBackupFile)
 		j.SetOfsMetrics(ofsPart, map[string]float64{
 			metrics.BackupOk:   float64(1),
 			metrics.BackupTime: float64(time.Since(startTime).Nanoseconds() / 1e6),
@@ -261,7 +304,7 @@ func (j *job) DoBackup(logCh chan logger.LogRecord, tmpDir string) error {
 
 		logCh <- logger.Log(j.name, "").Debugf("Created temp backup %s", tmpBackupFile)
 
-		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: startTime}
+		j.dumpedObjects[ofsPart] = interfaces.DumpObject{TmpFile: tmpBackupFile, CreatedAt: created}
 		if !j.deferredCopying {
 			if err = j.storages.Delivery(logCh, j); err != nil {
 				logCh <- logger.Log(j.name, "").Errorf("Failed to delivery backup. Errors: %v", err)

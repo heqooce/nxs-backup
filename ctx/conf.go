@@ -111,6 +111,7 @@ type sourceConf struct {
 	ExcludeCollections []string          `conf:"exclude_collections"`
 	ExtraKeys          string            `conf:"db_extra_keys"`
 	DefaultsFile       string            `conf:"defaults_file"`
+	Tar                *bool             `conf:"tar"`
 	Gzip               *bool             `conf:"gzip" conf_extraopts:"default=false"`
 	IsSlave            bool              `conf:"is_slave" conf_extraopts:"default=false"`
 	SaveAbsPath        bool              `conf:"save_abs_path" conf_extraopts:"default=true"`

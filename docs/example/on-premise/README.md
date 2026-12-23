@@ -13,6 +13,39 @@ Mysql database backup job config at [/etc/nxs-backup/conf.d/mysql.conf](conf.d/m
 
 PSQL database backup job config at [/etc/nxs-backup/conf.d/psql.conf](conf.d/psql_scp.conf)
 
+## Отправка готового файла на SFTP без tar
+
+```yaml
+job_name: tableau-backup
+type: desc_files
+tmp_dir: /tmp/nxs-backup
+sources:
+  - name: files
+    tar: false
+    gzip: false
+    targets:
+      - /var/opt/tableau/tableau_server/data/tabsvc/files/backups/latestbackup.tsbak
+storages_options:
+  - storage_name: sftp
+    backup_path: /upload/tableau
+    retention:
+      days: 1
+      weeks: 0
+      months: 0
+```
+
+По умолчанию `desc_files` создаёт tar. При `tar: false` укажите для источника
+один абсолютный путь к непустому обычному файлу без шаблонов и `excludes`.
+Все хранилища задания должны использовать SFTP. Запускайте задание после
+завершения записи и не заменяйте файл до конца отправки. Временная символьная
+ссылка позволяет читать исходный файл без копирования. Очистка удаляет ссылку.
+При включённом GPG требуется место для зашифрованного файла.
+
+Время снимка берётся из mtime файла. Пример имени на SFTP —
+`latestbackup_2026-12-07_21-30.tsbak`. Для файлов без расширения используется
+`.bin`. Ротация новых копий не удалит старые `.tar`, поскольку расширение
+изменилось. После проверки восстановления отдельно проверьте срок хранения старых архивов.
+
 ## Метаданные и проверка доставки SFTP
 
 Для каждой копии на SFTP рядом с архивом публикуется файл
