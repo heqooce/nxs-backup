@@ -54,3 +54,22 @@ func TestTextfileLifecycle(t *testing.T) {
 	}
 	check("nxs_backup_job_last_success_timestamp_seconds" + db + "200")
 }
+
+func TestUploadProgressTextfile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.prom")
+	d := InitData(DataOpts{Enabled: true, MetricsFile: filepath.Join(dir, "state"), TextfilePath: path})
+	d.RegisterJob(JobData{JobName: "job", TargetMetrics: map[string]TargetData{"file": {Values: map[string]float64{}}}})
+	if err := d.UploadProgress("job", "file", 42, 100); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"nxs_backup_sftp_upload_read_bytes{", "nxs_backup_sftp_upload_size_bytes{"} {
+		if !strings.Contains(string(data), key) {
+			t.Fatal(string(data))
+		}
+	}
+}

@@ -23,6 +23,8 @@ const (
 var RetentionPeriodsList = []retentionPeriod{Monthly, Weekly, Daily}
 
 type Params struct {
+	VerifyMode         string
+	Progress           func(job, ofs string, sent, total int64) error
 	AuditMetadataSince time.Time
 	UploadGrace        time.Duration
 	RateLimit          int64

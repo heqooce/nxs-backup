@@ -97,6 +97,12 @@ func jobsInit(o jobsOpts) ([]interfaces.Job, error) {
 				continue
 			}
 
+			if opt.VerifyMode != "" && (!(interfaces.Storages{s}).RequiresSnapshotTime() ||
+				(opt.VerifyMode != "sample" && opt.VerifyMode != "size" && opt.VerifyMode != "sha256")) {
+				stErrs++
+				errs = multierror.Append(errs, fmt.Errorf("job %q: verify_mode requires SFTP and one of sha256, sample, size", j.Name))
+				continue
+			}
 			if opt.Retention.Days < 0 || opt.Retention.Weeks < 0 || opt.Retention.Months < 0 || opt.UploadGraceSeconds < 0 {
 				stErrs++
 				errs = multierror.Append(errs, fmt.Errorf("Failed to set storage `%s` for job `%s`: retention period and upload grace can't be negative ", opt.StorageName, j.Name))
@@ -115,6 +121,8 @@ func jobsInit(o jobsOpts) ([]interfaces.Job, error) {
 
 			st := s.Clone()
 			stParams := storage.Params{
+				VerifyMode:         opt.VerifyMode,
+				Progress:           o.metricsData.UploadProgress,
 				BackupPath:         opt.BackupPath,
 				AuditMetadataSince: auditSince,
 				UploadGrace:        time.Duration(opt.UploadGraceSeconds) * time.Second,

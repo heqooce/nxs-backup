@@ -51,6 +51,8 @@ func InitExporter(s ExporterOpts) *Exporter {
 			"Backup creation timestamp",
 			[]string{"project", "server", "job_name", "job_type", "source", "target"}, nil,
 		),
+		UploadBytes: prometheus.NewDesc("nxs_backup_sftp_upload_read_bytes", "Local bytes read for the most recent SFTP upload, before remote verification.", []string{"project", "server", "job_name", "job_type", "source", "target"}, nil),
+		UploadTotal: prometheus.NewDesc("nxs_backup_sftp_upload_size_bytes", "Expected SFTP upload size in bytes.", []string{"project", "server", "job_name", "job_type", "source", "target"}, nil),
 		DeliveryOk: prometheus.NewDesc(
 			prometheus.BuildFQName("nxs_backup", "delivery", "success"),
 			"Backup delivery finished successfully",

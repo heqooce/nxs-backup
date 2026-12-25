@@ -35,6 +35,7 @@ type backupMetadata struct {
 type publishedBackup struct {
 	files    []string
 	metadata backupMetadata
+	samples  []sample
 }
 
 func makeMetadata(file string, created time.Time) (backupMetadata, error) {
@@ -113,7 +114,21 @@ func (s *SFTP) DeliverSnapshot(logCh chan logger.LogRecord, jobName string, snap
 	}
 	delete(s.published, ofs)
 	published := []string{dst}
-	if err := s.publishArchive(dst, snapshot.TmpFile, data, metadata); err != nil {
+	logCh <- logger.Log(jobName, s.name).Infof("SFTP destination %q, verify_mode=%s, bytes=%d", dst, s.verifyMode, metadata.Size)
+	stream := &uploadStream{digest: sha256.New()}
+	if s.progress != nil {
+		var last time.Time
+		stream.progress = func(n int64) {
+			if n != metadata.Size && time.Since(last) < time.Minute {
+				return
+			}
+			last = time.Now()
+			if err := s.progress(jobName, ofs, n, metadata.Size); err != nil {
+				logCh <- logger.Log(jobName, s.name).Warnf("Save SFTP progress: %v", err)
+			}
+		}
+	}
+	if err := s.publishArchive(dst, snapshot.TmpFile, data, metadata, stream); err != nil {
 		return err
 	}
 	for link, target := range links {
@@ -134,7 +149,7 @@ func (s *SFTP) DeliverSnapshot(logCh chan logger.LogRecord, jobName string, snap
 			return fmt.Errorf("open incremental metadata: %w", err)
 		}
 		defer src.Close()
-		if err := s.publishFile(incrementalMetadata, src, nil, true); err != nil {
+		if err := s.publishFile(incrementalMetadata, src, nil, true, false); err != nil {
 			return fmt.Errorf("publish incremental metadata: %w", err)
 		}
 		for link, target := range links {
@@ -148,7 +163,7 @@ func (s *SFTP) DeliverSnapshot(logCh chan logger.LogRecord, jobName string, snap
 	if s.published == nil {
 		s.published = make(map[string]publishedBackup)
 	}
-	s.published[ofs] = publishedBackup{files: published, metadata: metadata}
+	s.published[ofs] = publishedBackup{files: published, metadata: metadata, samples: stream.samples}
 	logCh <- logger.Log(jobName, s.name).Infof("Verified SFTP backup %q", dst)
 	return nil
 }
@@ -161,7 +176,7 @@ func (s *SFTP) link(target, name string) error {
 	return s.client.Symlink(target, name)
 }
 
-func (s *SFTP) publishArchive(dst, local string, data []byte, expected backupMetadata) error {
+func (s *SFTP) publishArchive(dst, local string, data []byte, expected backupMetadata, stream *uploadStream) error {
 	_, err := s.client.Lstat(dst)
 	exists := err == nil
 	if exists {
@@ -182,9 +197,18 @@ func (s *SFTP) publishArchive(dst, local string, data []byte, expected backupMet
 		return fmt.Errorf("open prepared archive: %w", err)
 	}
 	defer src.Close()
-	if err := s.publishFile(dst, src, func(name string) error {
-		return s.verifyArchive(name, expected)
-	}, false); err != nil {
+	if s.verifyMode == "sample" {
+		stream.samples = samplePlan(expected.Size)
+	}
+	if stream.progress != nil {
+		stream.progress(0)
+	}
+	if err := s.publishFile(dst, io.TeeReader(src, stream), func(name string) error {
+		if stream.pos != expected.Size || hex.EncodeToString(stream.digest.Sum(nil)) != expected.SHA256 {
+			return fmt.Errorf("local archive changed during upload")
+		}
+		return s.verifyUpload(name, expected, stream.samples)
+	}, false, true); err != nil {
 		return fmt.Errorf("upload, verify or publish archive: %w", err)
 	}
 	return nil
@@ -208,10 +232,10 @@ func (s *SFTP) publishJSON(dst string, data []byte) error {
 	if err := verify(dst); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return s.publishFile(dst, bytes.NewReader(data), verify, false)
+	return s.publishFile(dst, bytes.NewReader(data), verify, false, false)
 }
 
-func (s *SFTP) publishFile(dst string, source io.Reader, verify func(string) error, replace bool) (err error) {
+func (s *SFTP) publishFile(dst string, source io.Reader, verify func(string) error, replace, archive bool) (err error) {
 	if err := s.client.MkdirAll(path.Dir(dst)); err != nil {
 		return err
 	}
@@ -227,7 +251,14 @@ func (s *SFTP) publishFile(dst string, source io.Reader, verify func(string) err
 			}
 		}
 	}()
-	_, err = io.Copy(f, source)
+	if archive {
+		_, err = f.ReadFromWithConcurrency(source, 16)
+		if _, ok := s.client.HasExtension("fsync@openssh.com"); ok && err == nil {
+			err = f.Sync()
+		}
+	} else {
+		_, err = io.Copy(f, source)
+	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
@@ -247,6 +278,18 @@ func (s *SFTP) publishFile(dst string, source io.Reader, verify func(string) err
 }
 
 func (s *SFTP) verifyArchive(name string, expected backupMetadata) error {
+	return s.checkArchive(name, expected, "sha256", nil)
+}
+
+func (s *SFTP) verifyUpload(name string, expected backupMetadata, blocks []sample) error {
+	// A reused destination has no samples from this run. Keep full verification in sample mode.
+	if s.verifyMode == "sample" && len(blocks) == 0 {
+		return s.verifyArchive(name, expected)
+	}
+	return s.checkArchive(name, expected, s.verifyMode, blocks)
+}
+
+func (s *SFTP) checkArchive(name string, expected backupMetadata, mode string, blocks []sample) error {
 	info, err := s.client.Lstat(name)
 	if err != nil {
 		return err
@@ -254,9 +297,18 @@ func (s *SFTP) verifyArchive(name string, expected backupMetadata) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%q is not a regular archive", name)
 	}
+	if info.Size() != expected.Size {
+		return fmt.Errorf("size mismatch for %q", name)
+	}
+	if mode == "size" {
+		return nil
+	}
 	f, err := s.client.Open(name)
 	if err != nil {
 		return err
+	}
+	if mode == "sample" {
+		return errors.Join(checkSamples(f, blocks), f.Close())
 	}
 	sum, size, err := checksum(f)
 	if err := errors.Join(err, f.Close()); err != nil {

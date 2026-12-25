@@ -108,7 +108,7 @@ func (s *SFTP) deleteDescBackup(logCh chan logger.LogRecord, jobName, ofs string
 		if metadata != current.metadata {
 			return s.rotationError(logCh, jobName, fmt.Errorf("replacement metadata for %q changed since publication", replacement))
 		}
-		if err := s.verifyPair(root, replacement, metadata, verified); err != nil {
+		if err := s.verifyPair(root, replacement, metadata, verified, func(file string, m backupMetadata) error { return s.verifyUpload(file, m, current.samples) }); err != nil {
 			return s.rotationError(logCh, jobName, fmt.Errorf("verify replacement %q: %w", replacement, err))
 		}
 	}

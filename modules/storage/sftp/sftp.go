@@ -25,6 +25,8 @@ import (
 )
 
 type SFTP struct {
+	verifyMode         string
+	progress           func(job, ofs string, sent, total int64) error
 	auditMetadataSince time.Time
 	published          map[string]publishedBackup
 	client             *sftp.Client
@@ -108,6 +110,11 @@ func Init(name string, opts Opts, rl int64) (*SFTP, error) {
 }
 
 func (s *SFTP) Configure(p Params) {
+	s.verifyMode = p.VerifyMode
+	if s.verifyMode == "" {
+		s.verifyMode = "sha256"
+	}
+	s.progress = p.Progress
 	s.backupPath = p.BackupPath
 	s.rateLimit = p.RateLimit
 	s.rotateEnabled = p.RotateEnabled

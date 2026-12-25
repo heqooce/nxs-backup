@@ -80,7 +80,7 @@ func (s *SFTP) resolveArchive(root, file string) (string, error) {
 	}
 }
 
-func (s *SFTP) verifyPair(root, archive string, metadata backupMetadata, cache map[string]backupMetadata) error {
+func (s *SFTP) verifyPair(root, archive string, metadata backupMetadata, cache map[string]backupMetadata, verify func(string, backupMetadata) error) error {
 	file, err := s.resolveArchive(root, archive)
 	if err != nil {
 		return err
@@ -91,7 +91,7 @@ func (s *SFTP) verifyPair(root, archive string, metadata backupMetadata, cache m
 		}
 		return nil
 	}
-	if err := s.verifyArchive(file, metadata); err != nil {
+	if err := verify(file, metadata); err != nil {
 		return err
 	}
 	cache[file] = metadata
@@ -128,7 +128,7 @@ func (s *SFTP) ListBackups(filePath string) ([]string, error) {
 		}
 		switch {
 		case err == nil:
-			err = s.verifyPair(root, file, metadata, cache)
+			err = s.verifyPair(root, file, metadata, cache, s.verifyArchive)
 		case errors.Is(err, fs.ErrNotExist):
 			err = fmt.Errorf("missing metadata %q: %w", file+".json", err)
 		}

@@ -23,6 +23,8 @@ const (
 	BackupTime      = "backup_time"
 	BackupTimestamp = "backup_timestamp"
 	BackupSize      = "size"
+	UploadBytes     = "upload_bytes"
+	UploadTotal     = "upload_total"
 	DeliveryOk      = "delivery_ok"
 	DeliveryTime    = "delivery_time"
 	UpdateAvailable = "update_available"
@@ -86,6 +88,19 @@ func (md *Data) MetricFilePath() string {
 func (md *Data) RegisterJob(jd JobData) *Data {
 	md.Job[jd.JobName] = jd
 	return md
+}
+
+func (md *Data) UploadProgress(job, ofs string, sent, total int64) error {
+	if md == nil || !md.Enabled {
+		return nil
+	}
+	target, ok := md.Job[job].TargetMetrics[ofs]
+	if !ok || target.Values == nil {
+		return nil
+	}
+	target.Values[UploadBytes] = float64(sent)
+	target.Values[UploadTotal] = float64(total)
+	return md.SaveFile()
 }
 
 func (md *Data) SaveFile() error {

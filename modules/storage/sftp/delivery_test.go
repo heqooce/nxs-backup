@@ -1,6 +1,7 @@
 package sftp
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -40,7 +41,7 @@ func TestPublishArchiveKeepsJSONOnVerificationFailure(t *testing.T) {
 	if err := os.WriteFile(part, []byte("simulated concurrent metadata upload"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.publishArchive(destination, source, data, metadata); err == nil {
+	if err := store.publishArchive(destination, source, data, metadata, &uploadStream{digest: sha256.New()}); err == nil {
 		t.Fatal("expected metadata upload to fail")
 	}
 	assertAbsent(t, destination+".part")
@@ -49,7 +50,7 @@ func TestPublishArchiveKeepsJSONOnVerificationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.publishArchive(destination, source, data, metadata); err == nil {
+	if err := store.publishArchive(destination, source, data, metadata, &uploadStream{digest: sha256.New()}); err == nil {
 		t.Fatal("expected size mismatch")
 	}
 	if _, err := os.Stat(destination + ".json"); err != nil {
@@ -77,7 +78,7 @@ func TestPublishArchiveKeepsJSONOnVerificationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.publishArchive(destination, source, data, metadata); err != nil {
+	if err := store.publishArchive(destination, source, data, metadata, &uploadStream{digest: sha256.New()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.verifyArchive(destination, metadata); err != nil {
@@ -129,4 +130,93 @@ func testSFTP(t *testing.T) *SFTP {
 	t.Cleanup(func() { _ = client.Close() })
 	return &SFTP{client: client, uploadGrace: time.Hour}
 
+}
+
+func TestUploadModes(t *testing.T) {
+	for _, mode := range []string{"sha256", "size", "sample"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testSFTP(t)
+			s.verifyMode = mode
+			src := filepath.Join(t.TempDir(), "test.bin")
+			dst := filepath.Join(t.TempDir(), "remote.bin")
+			content := make([]byte, 2*sampleBlock+17)
+			if err := os.WriteFile(src, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			m, err := makeMetadata(src, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			upload := func() error { return s.publishArchive(dst, src, data, m, &uploadStream{digest: sha256.New()}) }
+			content[0] = 1
+			if err := os.WriteFile(src, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if upload() == nil {
+				t.Fatal("accepted changed source")
+			}
+			assertAbsent(t, dst+".part")
+			assertAbsent(t, dst)
+			content[0] = 0
+			if err := os.WriteFile(src, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := upload(); err != nil {
+				t.Fatal(err)
+			}
+			content[0] = 1
+			if err := os.WriteFile(dst, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if upload() == nil {
+				t.Fatal("accepted conflicting final destination")
+			}
+			if s.verifyArchive(dst, m) == nil {
+				t.Fatal("audit missed corruption")
+			}
+		})
+	}
+}
+
+func TestVerifyUploadPolicy(t *testing.T) {
+	s := testSFTP(t)
+	file := filepath.Join(t.TempDir(), "archive")
+	content := make([]byte, 20*sampleBlock)
+	if err := os.WriteFile(file, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := makeMetadata(file, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := uploadStream{digest: sha256.New(), samples: samplePlan(m.Size)}
+	stream.Write(content)
+	for _, tc := range []struct {
+		offset int
+		mode   string
+		accept bool
+	}{
+		{0, "size", true}, {0, "sample", false}, {sampleBlock, "sample", true}, {sampleBlock, "sha256", false},
+	} {
+		s.verifyMode = tc.mode
+		content[tc.offset] = 1
+		if err := os.WriteFile(file, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		content[tc.offset] = 0
+		if err := s.verifyUpload(file, m, stream.samples); (err == nil) != tc.accept {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+	if err := os.Truncate(file, 1); err != nil {
+		t.Fatal(err)
+	}
+	s.verifyMode = "size"
+	if s.verifyUpload(file, m, nil) == nil {
+		t.Fatal("accepted wrong size")
+	}
 }

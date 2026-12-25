@@ -147,6 +147,7 @@ type sourceConnectConf struct {
 }
 
 type storageConf struct {
+	VerifyMode         string        `conf:"verify_mode"`
 	AuditMetadataSince string        `conf:"audit_metadata_since"`
 	UploadGraceSeconds int           `conf:"upload_grace_seconds"`
 	StorageName        string        `conf:"storage_name" conf_extraopts:"required"`
