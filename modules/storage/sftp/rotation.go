@@ -5,17 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"sort"
 	"strings"
 
 	"github.com/nixys/nxs-backup/modules/logger"
 	"github.com/nixys/nxs-backup/modules/storage"
 )
-
-type rotationCandidate struct {
-	file     string
-	metadata backupMetadata
-}
 
 func archiveFamily(name string) string {
 	match := timestampInName.FindStringSubmatchIndex(name)
@@ -73,7 +67,7 @@ func (s *SFTP) deleteDescBackup(logCh chan logger.LogRecord, jobName, ofs string
 			if (count == 0 && cutoff.IsZero()) || archiveFamily(name) != family {
 				continue
 			}
-			metadata, err := s.readBackupMetadata(file)
+			_, err := s.readBackupMetadata(file)
 			if errors.Is(err, fs.ErrNotExist) {
 				// Legacy files without a sidecar are left to the migration inventory.
 				continue
@@ -81,22 +75,15 @@ func (s *SFTP) deleteDescBackup(logCh chan logger.LogRecord, jobName, ofs string
 			if err != nil {
 				return s.rotationError(logCh, jobName, fmt.Errorf("read rotation metadata for %q: %w", file, err))
 			}
-			candidates = append(candidates, rotationCandidate{file, metadata})
+			candidates = append(candidates, rotationCandidate{file, entry.ModTime()})
 		}
-		sort.Slice(candidates, func(i, j int) bool {
-			return candidates[i].metadata.CreatedTimestamp > candidates[j].metadata.CreatedTimestamp
-		})
-		before := len(expired)
 		replacement := replacements[dir]
-		for i, artifact := range candidates {
-			pastLimit := artifact.metadata.CreatedTimestamp < float64(cutoff.Unix())
-			if (s.Retention.UseCount && i >= count) || (!s.Retention.UseCount && pastLimit) {
-				expired[artifact.file] = true
-			}
-		}
-
-		if len(expired) == before {
+		stale := expiredCandidates(candidates, replacement, s.Retention.UseCount, count, cutoff)
+		if len(stale) == 0 {
 			continue
+		}
+		for _, artifact := range stale {
+			expired[artifact.file] = true
 		}
 		if replacement == "" || expired[replacement] {
 			return s.rotationError(logCh, jobName, fmt.Errorf("rotation blocked for %q: no current replacement within retention", dir))

@@ -45,7 +45,7 @@ func (p retentionPeriod) String() string {
 }
 
 func GetRetention(p retentionPeriod, r Retention) (retentionCount int, retentionDate time.Time) {
-	curDate := time.Now().Round(24 * time.Hour)
+	curDate := retentionDay(time.Now())
 
 	switch p {
 	case Daily:

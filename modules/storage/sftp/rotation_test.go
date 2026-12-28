@@ -42,9 +42,15 @@ func TestRotationRequiresVerifiedReplacementAndKeepsOtherFamilies(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := time.Now()
-	old := writeTestPair(t, dir, "owned", now.AddDate(0, 0, -20))
+	// The newly uploaded snapshot is older than the previous one in JSON.
+	old := writeTestPair(t, dir, "owned", now.AddDate(0, 0, -10))
+	uploaded := now.AddDate(0, 0, -9)
+	if err := os.Chtimes(old, uploaded, uploaded); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := now.AddDate(0, 0, -20)
 	other := writeTestPair(t, dir, "unrelated", now.AddDate(0, 0, -20))
-	replacement := writeTestPair(t, dir, "owned", now)
+	replacement := writeTestPair(t, dir, "owned", snapshot)
 	events := make(chan logger.LogRecord, 4)
 
 	replacementMetadata, err := s.readBackupMetadata(replacement)
@@ -63,7 +69,7 @@ func TestRotationRequiresVerifiedReplacementAndKeepsOtherFamilies(t *testing.T) 
 		t.Fatalf("previous archive lost: %v", err)
 	}
 
-	writeTestPair(t, dir, "owned", now)
+	writeTestPair(t, dir, "owned", snapshot)
 	s.published[ofs] = published
 	if err := s.deleteDescBackup(events, "synthetic", ofs); err != nil {
 		t.Fatal(err)
